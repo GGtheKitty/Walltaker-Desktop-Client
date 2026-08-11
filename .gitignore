@@ -1,0 +1,28 @@
+# Rust build output
+/target/
+
+# Release/build artifacts
+/dist/
+/*.msi
+/*.exe
+/*.dmg
+/*.AppImage
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Editor/IDE state
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
