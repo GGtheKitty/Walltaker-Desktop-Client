@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{Result, anyhow};
 
 #[cfg(target_os = "linux")]
-use std::{env, ffi::OsStr, path::PathBuf, process::Command};
+use std::{env, ffi::OsStr, fs, path::PathBuf, process::Command};
 
 #[cfg(target_os = "linux")]
 use anyhow::Context;
@@ -42,6 +42,10 @@ pub fn set_desktop_wallpaper(path: &Path) -> Result<()> {
 pub fn set_desktop_wallpaper(path: &Path) -> Result<()> {
     let desktop = current_desktop();
     let normalized = desktop.to_ascii_lowercase();
+
+    if normalized.contains("cosmic") {
+        return set_cosmic_wallpaper(path);
+    }
 
     if normalized.contains("gnome")
         || normalized.contains("cinnamon")
@@ -93,7 +97,7 @@ pub fn set_desktop_wallpaper(path: &Path) -> Result<()> {
     }
 
     Err(anyhow!(
-        "Could not find a supported Linux wallpaper setter for desktop '{}'. Supported paths include GNOME/Cinnamon/MATE via gsettings, KDE Plasma via qdbus/qdbus6, XFCE via xfconf-query, wlroots via swww, or generic X11 via xwallpaper/feh.",
+        "Could not find a supported Linux wallpaper setter for desktop '{}'. Supported paths include COSMIC via cosmic-bg config, GNOME/Cinnamon/MATE via gsettings, KDE Plasma via qdbus/qdbus6, XFCE via xfconf-query, wlroots via swww, or generic X11 via xwallpaper/feh.",
         desktop
     ))
 }
@@ -226,6 +230,30 @@ fn set_gnome_like_wallpaper(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+fn set_cosmic_wallpaper(path: &Path) -> Result<()> {
+    let config_dir = cosmic_background_config_dir()?;
+    fs::create_dir_all(&config_dir)
+        .with_context(|| format!("Could not create {}", config_dir.display()))?;
+
+    let absolute = absolute_path(path)?;
+    let entry = format!(
+        r#"( output: "all", source: Path("{}"), filter_by_theme: false, rotation_frequency: 3600, filter_method: Lanczos, scaling_mode: Zoom, sampling_method: Alphanumeric, )
+"#,
+        escape_ron_string(&absolute.to_string_lossy())
+    );
+
+    let all_path = config_dir.join("all");
+    fs::write(&all_path, entry)
+        .with_context(|| format!("Could not write {}", all_path.display()))?;
+
+    let same_on_all_path = config_dir.join("same-on-all");
+    fs::write(&same_on_all_path, "true\n")
+        .with_context(|| format!("Could not write {}", same_on_all_path.display()))?;
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn set_kde_wallpaper(path: &Path) -> Result<()> {
     let qdbus = if command_exists("qdbus6") {
         "qdbus6"
@@ -319,9 +347,43 @@ fn set_xfce_wallpaper(path: &Path) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn path_uri(path: &Path) -> Result<String> {
-    let absolute = path.canonicalize().unwrap_or_else(|_| PathBuf::from(path));
+    let absolute = absolute_path(path)?;
     let path_text = absolute.to_string_lossy().replace('\\', "/");
     Ok(format!("file://{}", percent_encode_path(&path_text)))
+}
+
+#[cfg(target_os = "linux")]
+fn absolute_path(path: &Path) -> Result<PathBuf> {
+    if let Ok(absolute) = path.canonicalize() {
+        return Ok(absolute);
+    }
+
+    if path.is_absolute() {
+        return Ok(PathBuf::from(path));
+    }
+
+    Ok(env::current_dir()
+        .context("Could not determine the current directory")?
+        .join(path))
+}
+
+#[cfg(target_os = "linux")]
+fn cosmic_background_config_dir() -> Result<PathBuf> {
+    if let Some(config_home) = env::var_os("XDG_CONFIG_HOME") {
+        return Ok(PathBuf::from(config_home)
+            .join("cosmic")
+            .join("com.system76.CosmicBackground")
+            .join("v1"));
+    }
+
+    let home = env::var_os("HOME").ok_or_else(|| {
+        anyhow!("HOME or XDG_CONFIG_HOME is required to set the wallpaper on COSMIC")
+    })?;
+    Ok(PathBuf::from(home)
+        .join(".config")
+        .join("cosmic")
+        .join("com.system76.CosmicBackground")
+        .join("v1"))
 }
 
 #[cfg(target_os = "linux")]
@@ -338,6 +400,11 @@ fn percent_encode_path(path: &str) -> String {
 
 #[cfg(target_os = "linux")]
 fn escape_js_string(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(target_os = "linux")]
+fn escape_ron_string(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
