@@ -7,6 +7,14 @@
 /*.exe
 /*.dmg
 /*.AppImage
+/*.AppImage.zsync
+/*.AppDir/
+/*.deb
+/*.rpm
+
+# Locally downloaded AppImage packaging tools
+/linuxdeploy*.AppImage
+/appimagetool*.AppImage
 
 # Local configuration and secrets
 .env

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Walltaker Desktop Client
+Comment=Keep a Walltaker link synchronized with your desktop wallpaper
+Exec=walltaker_desktop_client
+Icon=walltaker-desktop-client
+StartupWMClass=walltaker-desktop-client
+Terminal=false
+Categories=Utility;

@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
+    collections::hash_map::DefaultHasher,
     fs,
+    hash::{Hash, Hasher},
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -31,7 +33,12 @@ const RECONNECT_INITIAL_DELAY: Duration = Duration::from_secs(30);
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(300);
 
 fn main() -> eframe::Result<()> {
-    let viewport = egui::ViewportBuilder::default().with_inner_size([260.0, 320.0]);
+    #[cfg(target_os = "linux")]
+    gtk::init().expect("Could not initialize GTK for the system tray");
+
+    let viewport = egui::ViewportBuilder::default()
+        .with_app_id("walltaker-desktop-client")
+        .with_inner_size([260.0, 320.0]);
     let viewport = match app_window_icon() {
         Ok(icon) => viewport.with_icon(icon),
         Err(err) => {
@@ -44,7 +51,13 @@ fn main() -> eframe::Result<()> {
         viewport,
         ..Default::default()
     };
-    let event_loop = EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+    let mut event_loop_builder = EventLoop::<eframe::UserEvent>::with_user_event();
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some() {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        event_loop_builder.with_x11();
+    }
+    let event_loop = event_loop_builder.build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let event_loop_proxy = event_loop.create_proxy();
     let mut app = eframe::create_native(
@@ -368,6 +381,11 @@ impl WalltakerApp {
 
 impl eframe::App for WalltakerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+
         self.ensure_tray(ctx);
         self.maybe_auto_reconnect();
         self.process_events();
@@ -420,21 +438,24 @@ impl eframe::App for WalltakerApp {
             }
         });
 
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        // GTK/AppIndicator work is dispatched from this update loop on Linux.
+        // A short interval keeps the tray menu responsive without busy-polling.
+        let repaint_interval = if cfg!(target_os = "linux") { 16 } else { 250 };
+        ctx.request_repaint_after(std::time::Duration::from_millis(repaint_interval));
     }
 }
 
 fn send_background_notification() {
     let _ = notify_rust::Notification::new()
         .summary("Walltaker Desktop is still running")
-        .body("Use the tray icon to quit.")
+        .body("Use the tray icon to reopen or quit the app.")
         .show();
 }
 
 pub(crate) fn apply_panic_wallpaper() -> Result<PathBuf> {
     let image = image::load_from_memory(PANIC_WALLPAPER)
         .context("Bundled PANIC wallpaper could not be decoded")?;
-    let (path, image_format) = wallpaper_file()?;
+    let (path, image_format) = wallpaper_file("panic")?;
     image
         .save_with_format(&path, image_format)
         .with_context(|| format!("Could not save PANIC wallpaper to {}", path.display()))?;
@@ -656,7 +677,10 @@ async fn download_and_apply_wallpaper(post_url: &str) -> Result<PathBuf> {
     let image = image::load_from_memory(&bytes).with_context(|| {
         format!("Downloaded wallpaper was not a supported static image: {post_url}")
     })?;
-    let (path, image_format) = wallpaper_file()?;
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let wallpaper_id = format!("{:016x}", hasher.finish());
+    let (path, image_format) = wallpaper_file(&wallpaper_id)?;
     image
         .save_with_format(&path, image_format)
         .with_context(|| format!("Could not save decoded wallpaper to {}", path.display()))?;
@@ -680,16 +704,22 @@ fn cable_url(base_url: &str) -> Result<Url> {
     Ok(url)
 }
 
-fn wallpaper_file() -> Result<(PathBuf, image::ImageFormat)> {
+fn wallpaper_file(wallpaper_id: &str) -> Result<(PathBuf, image::ImageFormat)> {
     let dir = dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("WalltakerDesktopClient");
     fs::create_dir_all(&dir).with_context(|| format!("Could not create {}", dir.display()))?;
 
     if cfg!(target_os = "windows") {
-        Ok((dir.join("current_wallpaper.bmp"), image::ImageFormat::Bmp))
+        Ok((
+            dir.join(format!("wallpaper_{wallpaper_id}.bmp")),
+            image::ImageFormat::Bmp,
+        ))
     } else {
-        Ok((dir.join("current_wallpaper.png"), image::ImageFormat::Png))
+        Ok((
+            dir.join(format!("wallpaper_{wallpaper_id}.png")),
+            image::ImageFormat::Png,
+        ))
     }
 }
 

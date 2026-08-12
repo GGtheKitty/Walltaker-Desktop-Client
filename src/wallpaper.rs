@@ -244,6 +244,7 @@ for (const desktop of desktops()) {{
   desktop.wallpaperPlugin = "org.kde.image";
   desktop.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
   desktop.writeConfig("Image", wallpaper);
+  desktop.reloadConfig();
 }}"#,
         escape_js_string(&uri)
     );
@@ -350,11 +351,7 @@ fn command_exists(command: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn run_command<I, S>(program: &str, args: I) -> Result<()>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
+fn run_command<const N: usize>(program: &str, args: [&OsStr; N]) -> Result<()> {
     let output = Command::new(program)
         .args(args)
         .output()

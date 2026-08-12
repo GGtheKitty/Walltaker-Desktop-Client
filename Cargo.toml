@@ -15,11 +15,17 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
-tray-icon = "0.21"
+# The default `libxdo` feature is only needed for predefined Copy/Cut/Paste/
+# SelectAll menu actions. This app's tray menu does not use those actions, and
+# disabling it removes an unnecessary native dependency from Linux builds.
+tray-icon = { version = "0.21", default-features = false }
 url = "2.5"
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 winit = "0.30"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
 
 [build-dependencies]
 embed-resource = "3.0"
