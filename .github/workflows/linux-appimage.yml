@@ -1,0 +1,74 @@
+name: Build Desktop Apps
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x86_64
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          rustup default stable-x86_64-pc-windows-msvc
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build Windows app
+        run: cargo build --release --locked
+
+      - name: Upload Windows app
+        uses: actions/upload-artifact@v7
+        with:
+          name: Walltaker-Windows-x86_64
+          path: target/release/walltaker_desktop_client.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  appimage:
+    name: Linux x86_64
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-3-dev libxkbcommon-dev \
+            libwayland-dev imagemagick file desktop-file-utils patchelf libfuse2
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build and package AppImage
+        run: bash scripts/package-appimage.sh
+
+      - name: Upload Linux app
+        uses: actions/upload-artifact@v7
+        with:
+          name: Walltaker-Linux-x86_64
+          path: dist/Walltaker_Desktop_Client-x86_64.AppImage
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

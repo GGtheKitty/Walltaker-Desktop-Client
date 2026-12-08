@@ -23,7 +23,7 @@ use winit::event_loop::{ControlFlow, EventLoop};
 mod tray;
 mod wallpaper;
 
-const DEFAULT_BASE_URL: &str = "https://devenv.playctrl.me";
+const DEFAULT_BASE_URL: &str = "https://www.walltaker.com";
 const CLIENT_NAME: &str = "Walltaker Client";
 const APP_ICON: &[u8] = include_bytes!("../assets/app_icon.png");
 const PANIC_WALLPAPER: &[u8] = include_bytes!("../assets/panic_wallpaper.bmp");
@@ -479,9 +479,18 @@ async fn run_link_worker(
 ) -> Result<()> {
     let cable_url = cable_url(&base_url)?;
     let mut reconnect_delay = RECONNECT_INITIAL_DELAY;
+    let mut wallpaper_state = WallpaperState::default();
 
     loop {
-        match run_link_connection(&cable_url, &link_id, &event_tx, &mut stop_rx).await {
+        match run_link_connection(
+            &cable_url,
+            &link_id,
+            &event_tx,
+            &mut stop_rx,
+            &mut wallpaper_state,
+        )
+        .await
+        {
             Ok(ConnectionExit::Stopped) => break,
             Err(err) => {
                 send_event(
@@ -514,6 +523,7 @@ async fn run_link_connection(
     link_id: &str,
     event_tx: &Sender<WorkerEvent>,
     stop_rx: &mut oneshot::Receiver<()>,
+    wallpaper_state: &mut WallpaperState,
 ) -> Result<ConnectionExit> {
     send_event(
         event_tx,
@@ -562,7 +572,7 @@ async fn run_link_connection(
                 };
                 let message = message.context("WebSocket read failed")?;
                 if let Message::Text(text) = message {
-                    handle_socket_text(text.as_str(), event_tx).await?;
+                    handle_socket_text(text.as_str(), event_tx, wallpaper_state).await?;
                 }
             }
             _ = ping_interval.tick() => {
@@ -575,7 +585,11 @@ async fn run_link_connection(
     }
 }
 
-async fn handle_socket_text(text: &str, event_tx: &Sender<WorkerEvent>) -> Result<()> {
+async fn handle_socket_text(
+    text: &str,
+    event_tx: &Sender<WorkerEvent>,
+    wallpaper_state: &mut WallpaperState,
+) -> Result<()> {
     let envelope: serde_json::Value =
         serde_json::from_str(text).context("Invalid WebSocket JSON")?;
 
@@ -635,15 +649,47 @@ async fn handle_socket_text(text: &str, event_tx: &Sender<WorkerEvent>) -> Resul
         },
     );
 
-    match download_and_apply_wallpaper(post_url).await {
-        Ok(path) => send_event(event_tx, WorkerEvent::Applied(path)),
+    match download_and_apply_wallpaper(post_url, wallpaper_state).await {
+        Ok(Some(path)) => send_event(event_tx, WorkerEvent::Applied(path)),
+        Ok(None) => send_event(
+            event_tx,
+            WorkerEvent::Status("Wallpaper unchanged; skipped applying.".to_owned()),
+        ),
         Err(err) => send_event(event_tx, WorkerEvent::Error(format!("{err:#}"))),
     }
 
     Ok(())
 }
 
-async fn download_and_apply_wallpaper(post_url: &str) -> Result<PathBuf> {
+#[derive(Default)]
+struct WallpaperState {
+    last_applied_hash: Option<u64>,
+}
+
+impl WallpaperState {
+    fn apply_if_changed(
+        &mut self,
+        bytes: &[u8],
+        apply: impl FnOnce(&str) -> Result<PathBuf>,
+    ) -> Result<Option<PathBuf>> {
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let hash = hasher.finish();
+        if self.last_applied_hash == Some(hash) {
+            return Ok(None);
+        }
+
+        let path = apply(&format!("{hash:016x}"))?;
+        // Failed downloads, decoding, saves, and OS changes must remain retryable.
+        self.last_applied_hash = Some(hash);
+        Ok(Some(path))
+    }
+}
+
+async fn download_and_apply_wallpaper(
+    post_url: &str,
+    wallpaper_state: &mut WallpaperState,
+) -> Result<Option<PathBuf>> {
     let client = reqwest::Client::builder()
         .user_agent(CLIENT_NAME)
         .build()
@@ -674,18 +720,58 @@ async fn download_and_apply_wallpaper(post_url: &str) -> Result<PathBuf> {
         .bytes()
         .await
         .context("Could not read wallpaper bytes")?;
-    let image = image::load_from_memory(&bytes).with_context(|| {
-        format!("Downloaded wallpaper was not a supported static image: {post_url}")
-    })?;
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    let wallpaper_id = format!("{:016x}", hasher.finish());
-    let (path, image_format) = wallpaper_file(&wallpaper_id)?;
-    image
-        .save_with_format(&path, image_format)
-        .with_context(|| format!("Could not save decoded wallpaper to {}", path.display()))?;
-    wallpaper::set_desktop_wallpaper(&path)?;
-    Ok(path)
+    wallpaper_state.apply_if_changed(&bytes, |wallpaper_id| {
+        let image = image::load_from_memory(&bytes).with_context(|| {
+            format!("Downloaded wallpaper was not a supported static image: {post_url}")
+        })?;
+        let (path, image_format) = wallpaper_file(wallpaper_id)?;
+        image
+            .save_with_format(&path, image_format)
+            .with_context(|| format!("Could not save decoded wallpaper to {}", path.display()))?;
+        wallpaper::set_desktop_wallpaper(&path)?;
+        Ok(path)
+    })
+}
+
+#[cfg(test)]
+mod wallpaper_state_tests {
+    use super::*;
+
+    #[test]
+    fn identical_content_skips_apply_but_previous_images_can_return() -> Result<()> {
+        let mut state = WallpaperState::default();
+        let mut applied = Vec::new();
+        for bytes in [b"image A", b"image A", b"image B", b"image A"] {
+            state.apply_if_changed(bytes, |id| {
+                applied.push(bytes.to_vec());
+                Ok(PathBuf::from(id))
+            })?;
+        }
+        assert_eq!(applied, vec![b"image A", b"image B", b"image A"]);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_apply_preserves_previous_hash_and_allows_retry() -> Result<()> {
+        let mut state = WallpaperState::default();
+        state.apply_if_changed(b"image A", |id| Ok(PathBuf::from(id)))?;
+        assert!(
+            state
+                .apply_if_changed(b"image B", |_| Err(anyhow!("OS failure")))
+                .is_err()
+        );
+        assert!(
+            state
+                .apply_if_changed(b"image A", |_| panic!("already applied"))
+                .is_ok_and(|path| path.is_none())
+        );
+        assert!(
+            state
+                .apply_if_changed(b"image B", |id| Ok(PathBuf::from(id)))?
+                .is_some()
+        );
+        Ok(())
+    }
 }
 
 fn cable_url(base_url: &str) -> Result<Url> {
