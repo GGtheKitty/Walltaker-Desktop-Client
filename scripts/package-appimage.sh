@@ -67,6 +67,7 @@ echo "Bundling the AppImage..."
         --executable "${app_dir}/usr/bin/walltaker_desktop_client" \
         --desktop-file "${app_dir}/usr/share/applications/walltaker-desktop-client.desktop" \
         --icon-file "${icon_path}" \
+        --library "/usr/lib/$(gcc -print-multiarch)/libayatana-appindicator3.so.1" \
         --exclude-library 'libwayland-*' \
         --output appimage
 )
